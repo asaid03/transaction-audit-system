@@ -157,6 +157,20 @@ test("partial invoice totals retain every payment and suppress subset calculatio
   }
 });
 
+test("approval authority is independent of the review threshold and model", async ({ page }) => {
+  await uploadCaseFile(page, `transaction_id,transaction_date,account_id,counterparty,currency,amount,approval_limit_gbp,approval_policy_met
+PAY-1,2025-06-01,AP,Supplier A,GBP,5000,5000,yes
+PAY-2,2025-06-02,AP,Supplier A,GBP,5100,5000,no`, 2);
+  await page.getByRole("button", { name: /^Investigate / }).click();
+  const detail = page.getByRole("region", { name: "Case investigation" });
+  await expect(detail.getByRole("heading", { name: "Payment exceeds approval authority" })).toBeVisible();
+  await expect(detail.locator(".observed-fact")).toContainText(
+    "Payment GBP 5,100.00, recorded limit GBP 5,000.00, excess GBP 100.00",
+  );
+  await expect(detail.getByText(/Check the applicable approval limit/)).toBeVisible();
+  await expect(detail.locator(".case-calculation")).toHaveCount(0);
+});
+
 test("one invoice case opens both payments, exact calculation and original evidence", async ({
   page,
 }) => {

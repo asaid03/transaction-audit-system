@@ -13,6 +13,7 @@ from transaction_audit.population import (
 )
 from transaction_audit.rules import (
     check_amounts,
+    check_approval_authority,
     check_currencies,
     check_dates,
     check_duplicate_transaction_ids,
@@ -45,6 +46,7 @@ def validate_transactions(
     issues = []
     issues.extend(check_missing_values(prepared.original, prepared.checked))
     issues.extend(check_amounts(prepared.original, prepared.checked, config))
+    issues.extend(check_approval_authority(prepared.original, prepared.checked))
     issues.extend(check_dates(prepared.original, prepared.checked))
     issues.extend(check_currencies(prepared.original, prepared.checked, config))
     issues.extend(check_missing_invoice_references(prepared.original, prepared.checked))
@@ -79,7 +81,7 @@ def main() -> None:
     except ValueError as error:
         parser.error(str(error))
     result = validate_transactions(schema_result.transactions, config)
-    print("Threshold basis: reviewer-selected absolute magnitude; approval not assessed.")
+    print("Threshold basis: reviewer-selected absolute magnitude. Recorded approval limits are checked separately when supplied.")
     if "currency" in result.transactions:
         for currency, amount in config.threshold_coverage(result.transactions["currency"]).items():
             print(f"{currency}: {amount or 'No absolute threshold supplied'}")

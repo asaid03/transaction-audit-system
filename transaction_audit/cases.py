@@ -5,7 +5,7 @@ from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from typing import TypedDict
 
-from transaction_audit.rules import invoice_match_key
+from transaction_audit.rules import invoice_key_for_row
 
 
 class InvoiceSummary(TypedDict):
@@ -71,6 +71,7 @@ PAYMENT_RELATIONSHIPS = {'negative_invoice_amount', 'invoice_overpayment', 'invo
 SEPARATE_FINDINGS = {'duplicate_transaction_id', 'vendor_concentration', 'balance_movement_mismatch'}
 BANDS = {'low': 0, 'medium': 1, 'high': 2}
 CASE_CATEGORIES = {
+    'invoice_credit_review': 'Settlement review',
     'negative_invoice_amount': 'Settlement review',
     'incomplete_invoice_total': 'Settlement review',
     'possible_split_payment': 'Settlement information',
@@ -111,7 +112,7 @@ def _invoice_summary(members: list[PaymentRecord], tolerance: Decimal) -> Invoic
     if len(members) < 2 and not single_overpayment:
         return None
     transactions = [member['transaction'] for member in members]
-    keys = {invoice_match_key(t.get('invoice_reference')) for t in transactions}
+    keys = {invoice_key_for_row(t) for t in transactions}
     if None in keys or len(keys) != 1 or len({_identity(m) for m in members}) != 1:
         return None
     currencies = {_text(t.get('currency')) for t in transactions}
@@ -127,6 +128,8 @@ def _invoice_summary(members: list[PaymentRecord], tolerance: Decimal) -> Invoic
     if max(invoices) - min(invoices) > tolerance:
         return None
     paid = sum(amounts, Decimal(0))
+    if len(invoices) > 1 and len(set(invoices)) == 1:
+        tolerance = Decimal(0)
     difference = paid - invoice
     return {
         'currency': next(iter(currencies)), 'invoice': str(invoice), 'paid': str(paid),
@@ -161,7 +164,7 @@ def _case(
         default=None,
     )
     ambiguous = any(
-        f['technical_issue_type'] in {'negative_invoice_amount', 'incomplete_invoice_total'}
+        f['technical_issue_type'] in {'negative_invoice_amount', 'incomplete_invoice_total', 'invoice_credit_review'}
         for f in findings
     )
     summary = None
@@ -228,7 +231,7 @@ def build_review_cases(
         if transaction_id:
             by_id[transaction_id].append(record)
     parent = {r['id']: r['id'] for r in ordered}
-    invoice_keys = {r['id']: {invoice_match_key(r['transaction'].get('invoice_reference'))} - {None} for r in ordered}
+    invoice_keys = {r['id']: {invoice_key_for_row(r['transaction'])} - {None} for r in ordered}
     unresolved = defaultdict(set)
 
     # A partial total concerns the entire invoice. Link its source rows even
@@ -240,7 +243,7 @@ def build_review_cases(
     partial = {
         invoice_identity(record): record['id']
         for record in ordered
-        if any(f['technical_issue_type'] == 'incomplete_invoice_total' for f in record['findings'])
+        if any(f['technical_issue_type'] in {'incomplete_invoice_total', 'invoice_credit_review'} for f in record['findings'])
     }
     if partial:
         for record in ordered:

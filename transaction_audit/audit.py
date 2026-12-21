@@ -87,6 +87,26 @@ ISSUE_GUIDANCE = {
         "why_it_matters": "The same transaction identifier appears more than once.",
         "recommended_action": "Check whether the records are duplicate exports, corrections, or separate payments incorrectly sharing an ID.",
     },
+    "approval_limit_exceeded": {
+        "finding": "Payment exceeds approval authority",
+        "why_it_matters": "The payment exceeds the recorded authority. The excess measures the approval gap, not a financial loss.",
+        "recommended_action": "Check the applicable approval limit, any verified delegation and evidence of higher approval.",
+    },
+    "approval_evidence_gap": {
+        "finding": "Approval authority cannot be verified",
+        "why_it_matters": "The payment and its recorded authority cannot be compared reliably.",
+        "recommended_action": "Obtain the applicable approval limit and payment amount in the same currency.",
+    },
+    "approval_policy_mismatch": {
+        "finding": "Approval status differs from limit check",
+        "why_it_matters": "The recorded policy status may reflect another requirement or a recording error.",
+        "recommended_action": "Reconcile the policy status with the authority record and other required approvals.",
+    },
+    "invoice_credit_review": {
+        "finding": "Invoice credit needs verification",
+        "why_it_matters": "Credit evidence may change the balance due or the recorded settlement.",
+        "recommended_action": "Verify the credit note, its sign and whether it is already reflected in the invoice.",
+    },
     "negative_invoice_amount": {
         "finding": "Negative invoice entry needs review",
         "why_it_matters": "The sign alone cannot show whether this entry changes the amount paid, the amount owed or neither.",

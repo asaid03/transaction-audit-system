@@ -44,6 +44,72 @@ def check_missing_values(original: pd.DataFrame, checked: pd.DataFrame) -> list[
     return issues
 
 
+def _gbp_amount(value: object) -> Decimal | None:
+    """Only compare unambiguous sterling amounts. Keep pennies exact."""
+    raw = _clean_optional(value) or ""
+    match = re.fullmatch(r"(?:GBP\s*|£\s*)?(\d{1,3}(?:,\d{3})+|\d+)(\.\d{1,2})?", raw, re.I)
+    if not match:
+        return None
+    return Decimal(match[1].replace(",", "") + (match[2] or ""))
+
+
+def check_approval_authority(original: pd.DataFrame, checked: pd.DataFrame) -> list[ValidationIssue]:
+    fields = {"approval_limit_gbp", "approval_policy_met", "approval_document_present", "delegated_approval_limit_gbp"}
+    if fields.isdisjoint(checked.columns):
+        return []
+
+    issues = []
+    payments = checked["amount"].gt(0)
+    for position, row in rows_matching(original, payments):
+        currency = (_clean_optional(row["currency"]) or "").upper()
+        amount = _gbp_amount(row["amount"])
+        limit = _gbp_amount(row.get("approval_limit_gbp"))
+        field = "approval_limit_gbp"
+        # A named approver or a positive policy flag alone cannot raise authority.
+        if all((_clean_optional(row.get(key)) or "").lower() in {"yes", "true", "1"}
+               for key in ("delegation_verified", "delegation_applicable")):
+            delegated = _gbp_amount(row.get("delegated_approval_limit_gbp"))
+            if delegated is not None:
+                field = "delegated_approval_limit_gbp"
+                limit = delegated
+            elif limit is not None:
+                issues.append(make_issue(
+                    row_number=position, row=row, field="delegated_approval_limit_gbp", severity="warning",
+                    issue_type="approval_evidence_gap",
+                    message="The applicable delegation has no usable GBP limit. The recorded limit was checked.",
+                ))
+
+        if currency != "GBP" or amount is None or limit is None:
+            reason = (
+                "The payment currency is missing or cannot be compared with a GBP limit."
+                if currency != "GBP" else
+                "The payment or applicable GBP limit is missing or invalid."
+            )
+            issues.append(make_issue(
+                row_number=position, row=row, field=field, severity="warning",
+                issue_type="approval_evidence_gap", message=reason,
+            ))
+            continue
+
+        exceeded = amount > limit
+        authority = "verified delegated limit" if field.startswith("delegated") else "recorded limit"
+        evidence = f"Payment GBP {amount:,.2f}, {authority} GBP {limit:,.2f}"
+        if exceeded:
+            issues.append(make_issue(
+                row_number=position, row=row, field=field, severity="warning",
+                issue_type="approval_limit_exceeded",
+                message=f"{evidence}, excess GBP {amount - limit:,.2f}.",
+            ))
+        policy = (_clean_optional(row.get("approval_policy_met")) or "").lower()
+        if (exceeded and policy in {"yes", "true", "1"}) or (not exceeded and policy in {"no", "false", "0"}):
+            issues.append(make_issue(
+                row_number=position, row=row, field="approval_policy_met", severity="warning",
+                issue_type="approval_policy_mismatch",
+                message=f"{evidence}. Recorded approval policy status '{policy}' differs from the limit check.",
+            ))
+    return issues
+
+
 def check_amounts(
     original: pd.DataFrame,
     checked: pd.DataFrame,
@@ -202,6 +268,13 @@ class InvoiceGroup(NamedTuple):
     paid: Decimal | None
     conflicting_totals: bool
     incomplete_totals: bool = False
+    credit_review: bool = False
+
+    def settlement_tolerance(self, tolerance: float) -> Decimal:
+        # Agreed totals on linked payments provide an exact settlement target.
+        if len(self.rows) > 1 and self.rows["invoice_amount"].nunique() == 1:
+            return Decimal(0)
+        return Decimal(str(tolerance))
 
 
 def check_possible_duplicate_payments(
@@ -231,6 +304,13 @@ def check_possible_duplicate_payments(
         group = invoice.rows
         invoice_total = invoice.total
         combined_amount = invoice.paid
+        if invoice.credit_review:
+            message = (
+                f"Credit evidence for {_invoice_reference_description(group)} needs verification. "
+                "No credit was applied or excess calculated."
+            )
+            issues.extend(_invoice_findings(checked, group, "invoice_credit_review", message))
+            continue
         if invoice.incomplete_totals:
             message = (
                 f"Only some payments for {_invoice_reference_description(group)} have a usable "
@@ -254,7 +334,7 @@ def check_possible_duplicate_payments(
             continue
         if combined_amount is None or invoice_total is None:
             continue
-        if combined_amount <= invoice_total + Decimal(str(config.invoice_amount_tolerance)):
+        if combined_amount <= invoice_total + invoice.settlement_tolerance(config.invoice_amount_tolerance):
             continue
 
         currency = str(group["currency"].iloc[0]).strip()
@@ -285,7 +365,7 @@ def check_possible_duplicate_payments(
     # An invoice can be paid from different accounts. Only the time-window
     # fallback needs a common account and two valid dates.
     if "invoice_reference" in usable:
-        usable["_invoice_key"] = usable["invoice_reference"].map(invoice_match_key)
+        usable["_invoice_key"] = invoice_keys_for_frame(usable)
         invoice_keys = [*payment_keys, "_invoice_key"]
         repeats = usable[usable.duplicated(invoice_keys, keep=False)]
         for _, group in repeats.groupby(invoice_keys, sort=False):
@@ -405,10 +485,11 @@ def check_possible_split_payments(
             continue
 
         payment_amounts = pd.to_numeric(group["amount"], errors="coerce")
-        if max(payment_amounts.map(lambda v: Decimal(str(v)))) >= invoice_total - Decimal(str(tolerance)):
+        settlement_tolerance = invoice.settlement_tolerance(tolerance)
+        if max(payment_amounts.map(lambda v: Decimal(str(v)))) >= invoice_total - settlement_tolerance:
             continue
 
-        if abs(combined_amount - invoice_total) > Decimal(str(tolerance)):
+        if abs(combined_amount - invoice_total) > settlement_tolerance:
             continue
 
         currency = str(group["currency"].iloc[0]).strip()
@@ -443,6 +524,11 @@ def check_possible_split_payments(
     return issues
 
 
+def credit_needs_review(values: pd.Series) -> pd.Series:
+    credit = values.astype("string").fillna("").str.strip()
+    return credit.ne("") & ~credit.str.fullmatch(r"[+-]?0+(?:[.]0+)?")
+
+
 def reconcilable_invoice_groups(
     checked: pd.DataFrame,
     tolerance: float,
@@ -470,7 +556,7 @@ def reconcilable_invoice_groups(
             .str.replace(r"\s+", " ", regex=True)
         )
     working["_counterparty_key"] = _payee_match_keys(checked)
-    working["_invoice_key"] = working["invoice_reference"].map(invoice_match_key)
+    working["_invoice_key"] = invoice_keys_for_frame(working)
     working["_missing_id"] = _missing_mask(working["transaction_id"])
 
     usable = working[
@@ -487,6 +573,8 @@ def reconcilable_invoice_groups(
             return []
         usable = usable.assign(invoice_amount=float("nan"))
 
+    if "credit_note_amount" in usable:
+        usable = usable.assign(_credit_review=credit_needs_review(usable["credit_note_amount"]))
     groups = []
     group_columns = ["_counterparty_key", "_currency_key", "_invoice_key"]
     for _, group in usable.groupby(group_columns, dropna=False, sort=False):
@@ -520,6 +608,9 @@ def reconcilable_invoice_groups(
             if group.empty:
                 continue
             total = max(Decimal(str(value)) for value in group["invoice_amount"])
+        if "_credit_review" in group and group["_credit_review"].any():
+            groups.append(InvoiceGroup(group, total, None, False, credit_review=True))
+            continue
         if group["_missing_id"].any():
             continue
         if len(group) > 1 and group["transaction_id"].nunique() < 2:
@@ -551,7 +642,26 @@ def rows_matching(dataframe: pd.DataFrame, mask: pd.Series):
         yield position, row
 
 
-def invoice_match_key(value: object) -> str | None:
+def invoice_key_for_row(row: dict) -> str | None:
+    reference = _clean_optional(row.get("invoice_reference"))
+    if not reference:
+        return None
+    if (_clean_optional(row.get("vendor_invoice_punctuation_rule")) or "").lower() == "preserve":
+        return "literal:" + reference.upper()
+    padding = (_clean_optional(row.get("vendor_invoice_zero_padding_rule")) or "").lower()
+    return invoice_match_key(reference, preserve_padding=padding == "preserve")
+
+
+def invoice_keys_for_frame(frame: pd.DataFrame) -> pd.Series:
+    conventions = ["vendor_invoice_zero_padding_rule", "vendor_invoice_punctuation_rule"]
+    if frame.columns.isin(conventions).any():
+        fields = ["invoice_reference", *[key for key in conventions if key in frame]]
+        return pd.Series([invoice_key_for_row(row) for row in frame[fields].to_dict("records")],
+                         index=frame.index, dtype=object)
+    return frame["invoice_reference"].map(invoice_match_key)
+
+
+def invoice_match_key(value: object, *, preserve_padding: bool = False) -> str | None:
     """Return a comparison key without changing the invoice reference shown to users."""
     invoice_reference = _clean_optional(value)
     if invoice_reference is None:
@@ -568,7 +678,7 @@ def invoice_match_key(value: object) -> str | None:
         number = part.isdecimal()
         if previous_number and number:
             key.append("-")
-        key.append((part.lstrip("0") or "0") if number else part)
+        key.append((part.lstrip("0") or "0") if number and not preserve_padding else part)
         previous_number = number
     return "".join(key)
 
