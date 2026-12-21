@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 from dataclasses import asdict, dataclass
 
 import pandas as pd
@@ -181,14 +182,17 @@ def _vendor_reference_issue_for_row(
     if vendor_id is None and beneficiary_id is not None:
         return None
 
-    if vendor_id is not None and _normalized_lookup_key(vendor_id) in vendor_id_keys:
-        return None
-
+    known_id = _normalized_lookup_key(vendor_id) in vendor_id_keys
     exact_name_match = (
         vendor_names.get(_normalized_lookup_key(counterparty))
         if counterparty is not None
         else None
     )
+    if known_id:
+        named_id = _clean_optional(exact_name_match.get("vendor_id")) if exact_name_match else None
+        if named_id is None or _normalized_lookup_key(named_id) == _normalized_lookup_key(vendor_id):
+            return None
+
     if exact_name_match is not None:
         if vendor_id is None:
             return None
@@ -203,6 +207,9 @@ def _vendor_reference_issue_for_row(
             related_dataset="vendors",
             related_record_id=_clean_optional(matched_reference),
             message=(
+                f"Vendor ID '{vendor_id}' conflicts with payee '{counterparty}', "
+                f"which matches approved vendor '{matched_reference}'."
+                if known_id else
                 f"Vendor ID '{vendor_id}' was not found, but payee '{counterparty}' "
                 f"matches approved vendor '{matched_reference}'."
             ),
@@ -315,6 +322,11 @@ def check_transaction_beneficiary_references(
     return ReconciliationResult(issues=duplicate_issues + issues, skipped_checks=[])
 
 
+def _money(values: pd.Series) -> pd.Series:
+    # Sum decimal values before comparing so equal amounts stay equal.
+    return parse_amounts(values).map(lambda value: Decimal(str(value)) if pd.notna(value) else None)
+
+
 def check_beneficiary_entitlements(
     transactions: AuditDataset,
     beneficiaries: AuditDataset,
@@ -322,7 +334,7 @@ def check_beneficiary_entitlements(
     required_columns = {"beneficiary_id", "amount"}
     has_transaction_fields = required_columns.issubset(transactions.dataframe.columns)
     has_expected_amount = "expected_amount" in beneficiaries.dataframe.columns
-    if not has_transaction_fields or not has_expected_amount:
+    if not has_transaction_fields or not has_expected_amount or "beneficiary_id" not in beneficiaries.dataframe:
         return ReconciliationResult(
             issues=[],
             skipped_checks=[
@@ -335,7 +347,7 @@ def check_beneficiary_entitlements(
         )
 
     context_fields = _shared_context_fields(transactions.dataframe, beneficiaries.dataframe)
-    transaction_amounts = parse_amounts(transactions.dataframe["amount"])
+    transaction_amounts = _money(transactions.dataframe["amount"])
     valid_transactions = transactions.dataframe[
         transactions.dataframe["beneficiary_id"].astype(str).str.strip().ne("")
         & transaction_amounts.notna()
@@ -368,26 +380,36 @@ def check_beneficiary_entitlements(
     expected = beneficiaries_for_entitlement[
         ["beneficiary_id", "expected_amount", *context_fields]
     ].copy()
-    expected["_expected_amount_numeric"] = parse_amounts(expected["expected_amount"])
+    expected["_expected_amount_numeric"] = _money(expected["expected_amount"])
     expected["_beneficiary_join_key"] = normalize_join_key(expected["beneficiary_id"])
     expected = expected[
         expected["beneficiary_id"].astype(str).str.strip().ne("")
         & expected["_beneficiary_join_key"].notna()
-        & expected["_expected_amount_numeric"].notna()
     ].copy()
-    if expected.empty:
-        return ReconciliationResult(issues=[], skipped_checks=[])
 
     _add_context_keys(expected, context_fields)
 
     joined = actual_by_beneficiary.merge(
         expected,
-        how="inner",
+        how="left",
         on=group_columns,
         suffixes=("_transaction", "_beneficiary"),
         validate="many_to_one",
     )
-    overpaid = joined[joined["actual_amount"].gt(joined["_expected_amount_numeric"])]
+    unavailable = joined["_expected_amount_numeric"].isna()
+    skipped = [
+        SkippedCheck(
+            check_name="beneficiary_entitlement",
+            dataset="beneficiaries",
+            reason=(
+                f"Beneficiary '{row['beneficiary_id_transaction']}'{_context_message(row, context_fields)} "
+                "has no matching usable expected_amount. Check the register and context fields."
+            ),
+        )
+        for row in joined[unavailable].to_dict("records")
+    ]
+    assessed = joined[~unavailable]
+    overpaid = assessed[assessed["actual_amount"].gt(assessed["_expected_amount_numeric"])]
 
     issues = [
         ValidationIssue(
@@ -408,7 +430,7 @@ def check_beneficiary_entitlements(
         )
         for row in overpaid.to_dict("records")
     ]
-    return ReconciliationResult(issues=issues, skipped_checks=[])
+    return ReconciliationResult(issues=issues, skipped_checks=skipped)
 
 
 def check_budget_reconciliation(
@@ -436,7 +458,7 @@ def check_budget_reconciliation(
 
     transaction_field, budget_field = match
     context_fields = _shared_context_fields(transactions.dataframe, budget.dataframe)
-    transaction_amounts = parse_amounts(transactions.dataframe["amount"])
+    transaction_amounts = _money(transactions.dataframe["amount"])
     transactions_with_rows = with_audit_row_numbers(transactions.dataframe)
     valid_transactions = transactions_with_rows[
         transactions_with_rows[transaction_field].astype(str).str.strip().ne("")
@@ -457,14 +479,14 @@ def check_budget_reconciliation(
         context_fields=context_fields,
     )
     budget_work = budget_for_join[[budget_field, "approved_amount", *context_fields]].copy()
-    budget_work["_approved_amount_numeric"] = parse_amounts(budget_work["approved_amount"])
+    budget_work["_approved_amount_numeric"] = _money(budget_work["approved_amount"])
     valid_budget = budget_work[
         budget_work[budget_field].astype(str).str.strip().ne("")
-        & budget_work["_approved_amount_numeric"].notna()
     ].copy()
 
     issues: list[ValidationIssue] = []
-    if not valid_transactions.empty and not valid_budget.empty:
+    skipped = []
+    if not valid_transactions.empty:
         valid_transactions["_budget_join_key"] = normalize_join_key(valid_transactions[transaction_field])
         valid_transactions = valid_transactions[valid_transactions["_budget_join_key"].notna()].copy()
         valid_budget["_budget_join_key"] = normalize_join_key(valid_budget[budget_field])
@@ -474,7 +496,7 @@ def check_budget_reconciliation(
         _add_context_keys(valid_budget, context_fields)
         group_columns = ["_budget_join_key", *context_key_columns]
 
-        valid_budget_keys = set(_composite_keys(valid_budget, group_columns))
+        valid_budget_keys = set(valid_budget[group_columns].itertuples(index=False, name=None))
         transaction_keys = _composite_keys(valid_transactions, group_columns)
         unknown_transactions = valid_transactions[
             ~transaction_keys.isin(valid_budget_keys)
@@ -506,10 +528,18 @@ def check_budget_reconciliation(
             validate="many_to_one",
         )
 
-        over_budget = joined[
-            joined["_approved_amount_numeric"].notna()
-            & joined["actual_amount"].gt(joined["_approved_amount_numeric"])
-        ]
+        unavailable = joined["_approved_amount_numeric"].isna()
+        for row in joined[unavailable & joined[budget_field].notna()].to_dict("records"):
+            skipped.append(SkippedCheck(
+                check_name="transaction_budget_reference",
+                dataset="budget",
+                reason=(
+                    f"Budget line '{row['budget_reference']}'{_context_message(row, context_fields)} "
+                    "has no usable approved_amount. Check the approved budget."
+                ),
+            ))
+        assessed = joined[~unavailable]
+        over_budget = assessed[assessed["actual_amount"].gt(assessed["_approved_amount_numeric"])]
         issues.extend(
             ValidationIssue(
                 dataset="transactions",
@@ -530,7 +560,7 @@ def check_budget_reconciliation(
             for row in over_budget.to_dict("records")
         )
 
-    return ReconciliationResult(issues=duplicate_issues + issues, skipped_checks=[])
+    return ReconciliationResult(issues=duplicate_issues + issues, skipped_checks=skipped)
 
 
 def duplicate_reference_key_issues(
@@ -729,6 +759,8 @@ def _context_message(row: dict[str, object], context_fields: tuple[str, ...]) ->
         if value is None:
             value = _clean_optional(row.get(f"_context_{field}"))
         if value is not None:
+            if field == "currency":
+                value = value.upper()
             values.append(f"{field.replace('_', ' ')} {value}")
     return f" for {', '.join(values)}" if values else ""
 

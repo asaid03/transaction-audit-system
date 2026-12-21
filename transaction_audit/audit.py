@@ -87,6 +87,26 @@ ISSUE_GUIDANCE = {
         "why_it_matters": "The same transaction identifier appears more than once.",
         "recommended_action": "Check whether the records are duplicate exports, corrections, or separate payments incorrectly sharing an ID.",
     },
+    "negative_invoice_amount": {
+        "finding": "Negative invoice entry needs review",
+        "why_it_matters": "The sign alone cannot show whether this entry changes the amount paid, the amount owed or neither.",
+        "recommended_action": "Check the sign convention, invoice, bank records and any credit note or reversal before confirming settlement.",
+    },
+    "invoice_overpayment": {
+        "finding": "Possible invoice overpayment",
+        "why_it_matters": "The recorded payment exceeds the supplied invoice total.",
+        "recommended_action": "Check the invoice, payment evidence and any credits or reversals before confirming the excess.",
+    },
+    "incomplete_invoice_total": {
+        "finding": "Incomplete invoice total",
+        "why_it_matters": "A missing or invalid invoice total can hide a payment from the settlement calculation.",
+        "recommended_action": "Verify the invoice total for each linked payment against the source invoice, correct the affected rows and rerun the review.",
+    },
+    "invoice_total_conflict": {
+        "finding": "Conflicting invoice totals",
+        "why_it_matters": "Different totals prevent a reliable comparison with the recorded payments.",
+        "recommended_action": "Verify the original invoice and any amendments, correct the totals and rerun the check.",
+    },
     "possible_duplicate_payment": {
         "finding": "Possible duplicate payment",
         "why_it_matters": "The payment repeats another transaction pattern or contributes to total payments above the stated invoice amount.",

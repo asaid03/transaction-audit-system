@@ -226,10 +226,18 @@ def _amounts(source: pd.DataFrame) -> pd.Series:
 
     debit_column = _find_column(source, DEBIT_KEYS)
     credit_column = _find_column(source, CREDIT_KEYS)
-    debit = parse_amounts(_column_or_empty(source, debit_column))
-    credit = parse_amounts(_column_or_empty(source, credit_column))
-    combined = debit.where(debit.notna(), -credit)
-    return _format_amounts(combined)
+    raw_debit = _column_or_empty(source, debit_column)
+    raw_credit = _column_or_empty(source, credit_column)
+    debit = parse_amounts(raw_debit)
+    credit = parse_amounts(raw_credit)
+    ambiguous = (
+        (debit.fillna(0).ne(0) & credit.fillna(0).ne(0))
+        | (raw_debit.fillna("").str.strip().ne("") & debit.isna())
+        | (raw_credit.fillna("").str.strip().ne("") & credit.isna())
+    )
+    use_credit = credit.notna() & debit.fillna(0).eq(0)
+    combined = _format_amounts(debit.where(~use_credit, -credit))
+    return combined.mask(ambiguous, "Debit=" + raw_debit.fillna("") + ", Credit=" + raw_credit.fillna(""))
 
 
 def _format_amounts(amounts: pd.Series) -> pd.Series:

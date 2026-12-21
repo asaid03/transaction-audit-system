@@ -67,10 +67,12 @@ class ReviewCase(PaymentRecord):
     totals: list[CurrencyTotal]
 
 
-PAYMENT_RELATIONSHIPS = {'possible_duplicate_payment', 'possible_split_payment'}
+PAYMENT_RELATIONSHIPS = {'negative_invoice_amount', 'invoice_overpayment', 'invoice_total_conflict', 'possible_duplicate_payment', 'possible_split_payment'}
 SEPARATE_FINDINGS = {'duplicate_transaction_id', 'vendor_concentration', 'balance_movement_mismatch'}
 BANDS = {'low': 0, 'medium': 1, 'high': 2}
 CASE_CATEGORIES = {
+    'negative_invoice_amount': 'Settlement review',
+    'incomplete_invoice_total': 'Settlement review',
     'possible_split_payment': 'Settlement information',
     'missing_invoice_reference': 'Documentation check',
     'unsupported_currency': 'Scope check',
@@ -102,7 +104,11 @@ def _decimal(value: object) -> Decimal | None:
 
 
 def _invoice_summary(members: list[PaymentRecord], tolerance: Decimal) -> InvoiceSummary | None:
-    if len(members) < 2:
+    single_overpayment = any(
+        f['technical_issue_type'] == 'invoice_overpayment'
+        for member in members for f in member['findings']
+    )
+    if len(members) < 2 and not single_overpayment:
         return None
     transactions = [member['transaction'] for member in members]
     keys = {invoice_match_key(t.get('invoice_reference')) for t in transactions}
@@ -112,11 +118,13 @@ def _invoice_summary(members: list[PaymentRecord], tolerance: Decimal) -> Invoic
     if len(currencies) != 1 or '' in currencies:
         return None
     amounts = [_decimal(t.get('amount')) for t in transactions]
-    invoices = [_decimal(t.get('invoice_amount')) for t in transactions]
-    if any(value is None or value <= 0 for value in [*amounts, *invoices]):
+    if any(value is None or value <= 0 for value in amounts):
         return None
-    invoice = invoices[0]
-    if any(abs(value - invoice) > tolerance for value in invoices):
+    invoices = [_decimal(t.get('invoice_amount')) for t in transactions]
+    if not invoices or any(value is None or value <= 0 for value in invoices):
+        return None
+    invoice = max(invoices)
+    if max(invoices) - min(invoices) > tolerance:
         return None
     paid = sum(amounts, Decimal(0))
     difference = paid - invoice
@@ -152,7 +160,13 @@ def _case(
         ),
         default=None,
     )
-    summary = _invoice_summary(members, tolerance) if kind == 'payments' and not unresolved else None
+    ambiguous = any(
+        f['technical_issue_type'] in {'negative_invoice_amount', 'incomplete_invoice_total'}
+        for f in findings
+    )
+    summary = None
+    if kind == 'payments' and not unresolved and not ambiguous:
+        summary = _invoice_summary(members, tolerance)
     title = strongest['finding'] if strongest else 'Unusual payment pattern'
     primary_type = strongest.get('technical_issue_type') if strongest else None
     if summary and Decimal(summary['excess']) > 0 and primary_type == 'possible_duplicate_payment':
@@ -164,7 +178,7 @@ def _case(
     for member in members:
         currency = _text(member['transaction'].get('currency')) or 'Unknown currency'
         value = _decimal(member['transaction'].get('amount'))
-        if value is None:
+        if ambiguous or value is None:
             invalid.add(currency)
         else:
             totals[currency] += value
@@ -216,6 +230,23 @@ def build_review_cases(
     parent = {r['id']: r['id'] for r in ordered}
     invoice_keys = {r['id']: {invoice_match_key(r['transaction'].get('invoice_reference'))} - {None} for r in ordered}
     unresolved = defaultdict(set)
+
+    # A partial total concerns the entire invoice. Link its source rows even
+    # when transaction IDs are missing, repeated or contain commas.
+    def invoice_identity(record):
+        reference = next(iter(invoice_keys[record['id']]), None)
+        return _identity(record), _text(record['transaction'].get('currency')), reference
+
+    partial = {
+        invoice_identity(record): record['id']
+        for record in ordered
+        if any(f['technical_issue_type'] == 'incomplete_invoice_total' for f in record['findings'])
+    }
+    if partial:
+        for record in ordered:
+            anchor = partial.get(invoice_identity(record))
+            if anchor is not None:
+                parent[record['id']] = anchor
 
     def root(key: str) -> str:
         while key != parent[key]:

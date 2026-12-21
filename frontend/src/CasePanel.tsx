@@ -194,6 +194,9 @@ export default function CasePanel({
       primary.technical_issue_type,
     );
   const types = new Set(item.findings.map((f) => f.technical_issue_type));
+  const incomplete = item.findings.find(
+    (finding) => finding.technical_issue_type === "incomplete_invoice_total",
+  );
   const reasonCount = types.size;
   const split = types.has("possible_split_payment");
   const excess = summary && Number(summary.excess) > 0;
@@ -302,7 +305,9 @@ export default function CasePanel({
                 <p className="observed-fact">{primary.evidence}</p>
               )}
               <p className="observed-fact">
-                {item.members.length} recorded payments total{" "}
+                {item.members.length === 1
+                  ? "The recorded payment is"
+                  : `${item.members.length} recorded payments total`}{" "}
                 <strong>{money(summary.paid, summary.currency)}</strong> against
                 a supplied invoice amount of{" "}
                 <strong>{money(summary.invoice, summary.currency)}</strong>.
@@ -344,14 +349,22 @@ export default function CasePanel({
                   ? primary.evidence
                   : "The anomaly model identified a payment pattern that differs from other transactions in this file. No audit rule established an error."}
               </p>
-              {item.totals.map((total) => (
+              {types.has("negative_invoice_amount") && primary?.technical_issue_type !== "negative_invoice_amount" && (
+                <p className="case-muted">
+                  This invoice includes a negative entry. Settlement and excess are undetermined.
+                </p>
+              )}
+              {incomplete && primary?.technical_issue_type !== "incomplete_invoice_total" && (
+                <p className="case-muted">{incomplete.evidence}</p>
+              )}
+              {!incomplete && !types.has("negative_invoice_amount") && item.totals.map((total) => (
                 <p className="case-value" key={total.currency}>
                   Recorded payment value{" "}
                   <strong>{money(total.amount, total.currency)}</strong>{" "}
                   <span>{total.currency}</span>
                 </p>
               ))}
-              {item.members.length > 1 &&
+              {!incomplete && item.members.length > 1 &&
                 types.has("possible_duplicate_payment") && (
                   <p className="case-muted">
                     A reliable invoice comparison is unavailable for this group.

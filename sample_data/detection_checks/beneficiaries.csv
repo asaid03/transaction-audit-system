@@ -1,0 +1,4 @@
+beneficiary_id,beneficiary_name,expected_amount,currency
+B7,Grove Textiles,0.30,GBP
+B8,Harbour Foods,0.30,GBP
+B9,Ivy Stationery,invalid,GBP

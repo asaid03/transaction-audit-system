@@ -99,6 +99,64 @@ test("real engine case grouping preserves every original finding and payment out
   await expect(page.getByRole("dialog")).toHaveCount(0);
 });
 
+test("negative invoice entry keeps signed evidence and withholds settlement figures", async ({ page }) => {
+  const rows = `${csv.split("\n")[0]}
+PAY-A,2025-06-01,AP,Supplier A,GBP,700,INV-1,1000,V1
+PAY-B,2025-06-02,AP,Supplier A,GBP,550,INV-1,1000,V1
+CREDIT-C,2025-06-03,AP,Supplier A,GBP,-50,INV-1,,V1`;
+  await uploadCaseFile(page, rows, 3);
+  await page.getByRole("button", { name: /^Investigate / }).click();
+  const detail = page.getByRole("region", { name: "Case investigation" });
+  await expect(detail.getByRole("heading", { name: "Negative invoice entry needs review" })).toBeVisible();
+  await expect(detail.locator(".case-calculation")).toHaveCount(0);
+  await expect(detail).not.toContainText("£1,200.00");
+  await expect(detail).toContainText("No invoice balance or excess was calculated");
+  const payments = detail.getByRole("table", { name: "Payments in this case" });
+  await expect(payments.getByRole("row")).toHaveCount(4);
+  await expect(payments).toContainText("CREDIT-C");
+  await page.getByRole("button", { name: "Back to cases" }).click();
+  await page.getByText("Export review", { exact: true }).click();
+  const event = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Case summaries (.csv)" }).click();
+  const file = await event;
+  const [header, row] = (await readFile((await file.path())!, "utf8")).split("\r\n");
+  for (const field of ["case_paid_total", "case_potential_excess", "case_remaining", "amount"]) {
+    const index = header.split('","').indexOf(field);
+    expect(row.split('","')[index]).toBe("");
+  }
+});
+
+test("partial invoice totals retain every payment and suppress subset calculations", async ({ page }) => {
+  const rows = await readFile(
+    path.resolve("../sample_data/detection_checks/incomplete_invoice_transactions.csv"),
+    "utf8",
+  );
+  await uploadCaseFile(page, rows, 9);
+  const search = page.getByLabel("Search cases");
+  const detail = page.getByRole("region", { name: "Case investigation" });
+  for (const prefix of ["FIRST", "SECOND"]) {
+    await search.fill(prefix + "-C");
+    await page.getByRole("button", { name: /^Investigate / }).click();
+    await expect(detail).toContainText("No settlement or excess was calculated");
+    await expect(detail.locator(".case-calculation")).toHaveCount(0);
+    const table = detail.getByRole("table", { name: "Payments in this case" });
+    await expect(table.getByRole("row")).toHaveCount(4);
+    for (const suffix of ["A", "B", "C"]) {
+      await expect(table).toContainText(prefix + "-" + suffix);
+    }
+    await detail.getByRole("button", { name: "Back to cases" }).click();
+  }
+  await page.getByText("Export review", { exact: true }).click();
+  const event = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Case summaries (.csv)" }).click();
+  const file = await event;
+  const [header, row] = (await readFile((await file.path())!, "utf8")).split("\r\n");
+  expect(row).toContain("SECOND-C");
+  for (const field of ["case_invoice_amount", "case_paid_total", "case_potential_excess", "case_remaining", "amount"]) {
+    expect(row.split('","')[header.split('","').indexOf(field)]).toBe("");
+  }
+});
+
 test("one invoice case opens both payments, exact calculation and original evidence", async ({
   page,
 }) => {

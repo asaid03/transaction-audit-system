@@ -1,0 +1,10 @@
+transaction_id,transaction_date,account_id,counterparty,currency,amount,invoice_reference,invoice_amount,vendor_id
+FIRST-A,2026-05-01,AP,Alder Print,GBP,700,INV-101,1000,V01
+FIRST-B,2026-05-02,AP,Alder Print,GBP,550,INV-101,1000,V01
+FIRST-C,2026-05-03,AP,Alder Print,GBP,10,INV-101,,V01
+SECOND-A,2026-05-04,AP,Birch Logistics,GBP,600,INV-102,1000,V02
+SECOND-B,2026-05-05,AP,Birch Logistics,GBP,600,INV-102,1000,V02
+SECOND-C,2026-05-06,AP,Birch Logistics,GBP,100,INV-102,,V02
+FULL-A,2026-05-07,AP,Cedar Tools,GBP,600,INV-103,1000,V03
+FULL-B,2026-05-08,AP,Cedar Tools,GBP,600,INV-103,1000,V03
+FULL-C,2026-05-09,AP,Cedar Tools,GBP,100,INV-103,1000,V03

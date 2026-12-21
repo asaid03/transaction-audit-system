@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Hashable
+from decimal import Decimal
+from typing import Any, Hashable, NamedTuple
 
 import pandas as pd
 
@@ -54,7 +55,11 @@ def check_amounts(
     zero_amount = checked["amount"].eq(0)
     large_amount = config.threshold_matches(checked["amount"], checked["currency"])
 
-    for position, row in rows_matching(checked, invalid_amount):
+    for position, row in rows_matching(original, invalid_amount):
+        raw_amount = str(row["amount"])
+        message = "Amount must be numeric."
+        if raw_amount.startswith("Debit=") and ", Credit=" in raw_amount:
+            message = f"Cannot determine a single amount from {raw_amount}. Check both statement columns."
         issues.append(
             make_issue(
                 row_number=position,
@@ -62,7 +67,7 @@ def check_amounts(
                 field="amount",
                 issue_type="invalid_amount",
                 severity="error",
-                message="Amount must be numeric.",
+                message=message,
             )
         )
 
@@ -191,9 +196,18 @@ def check_duplicate_transaction_ids(checked: pd.DataFrame) -> list[ValidationIss
     return issues
 
 
+class InvoiceGroup(NamedTuple):
+    rows: pd.DataFrame
+    total: Decimal | None
+    paid: Decimal | None
+    conflicting_totals: bool
+    incomplete_totals: bool = False
+
+
 def check_possible_duplicate_payments(
     checked: pd.DataFrame,
     config: ValidationConfig,
+    invoice_groups: list[InvoiceGroup] | None = None,
 ) -> list[ValidationIssue]:
     matches: dict[Hashable, set[Hashable]] = {}
     match_reasons: dict[Hashable, set[str]] = {}
@@ -204,17 +218,43 @@ def check_possible_duplicate_payments(
         match_reasons.setdefault(left, set()).add(reason)
         match_reasons.setdefault(right, set()).add(reason)
 
-    invoice_groups = _reconcilable_invoice_groups(
-        checked,
-        tolerance=float(config.invoice_amount_tolerance),
-    )
+    if invoice_groups is None:
+        invoice_groups = reconcilable_invoice_groups(checked, config.invoice_amount_tolerance)
     invoice_managed_indexes = {
         index
-        for group, _, _ in invoice_groups
-        for index in group.index
+        for invoice in invoice_groups
+        if invoice.total is not None and len(invoice.rows) > 1
+        for index in invoice.rows.index[invoice.rows["amount"].gt(0)]
     }
-    for group, invoice_total, combined_amount in invoice_groups:
-        if combined_amount <= invoice_total + config.invoice_amount_tolerance:
+    issues = []
+    for invoice in invoice_groups:
+        group = invoice.rows
+        invoice_total = invoice.total
+        combined_amount = invoice.paid
+        if invoice.incomplete_totals:
+            message = (
+                f"Only some payments for {_invoice_reference_description(group)} have a usable "
+                "invoice total. No settlement or excess was calculated."
+            )
+            issues.extend(_invoice_findings(checked, group, "incomplete_invoice_total", message))
+            continue
+        if combined_amount is None and group["amount"].lt(0).any():
+            message = (
+                f"A negative transaction is linked to {_invoice_reference_description(group)}. "
+                "Its effect on settlement is unknown. No invoice balance or excess was calculated."
+            )
+            issues.extend(_invoice_findings(checked, group, "negative_invoice_amount", message))
+        if invoice.conflicting_totals:
+            totals = ", ".join(f"{v:,.2f}" for v in sorted(group.loc[group["invoice_amount"].gt(0), "invoice_amount"].unique()))
+            message = (
+                f"Conflicting totals for {_invoice_reference_description(group)} "
+                f"({group['currency'].iloc[0]} {totals}). Cannot determine the excess."
+            )
+            issues.extend(_invoice_findings(checked, group, "invoice_total_conflict", message))
+            continue
+        if combined_amount is None or invoice_total is None:
+            continue
+        if combined_amount <= invoice_total + Decimal(str(config.invoice_amount_tolerance)):
             continue
 
         currency = str(group["currency"].iloc[0]).strip()
@@ -225,45 +265,44 @@ def check_possible_duplicate_payments(
             f"{invoice_reference}, exceeding its invoice total of {currency} {invoice_total:,.2f} "
             f"by {currency} {excess:,.2f}"
         )
+        if len(group) == 1:
+            message = f"Recorded {reason}."
+            issues.extend(_invoice_findings(checked, group, "invoice_overpayment", message))
+            continue
         invoice_indexes = list(group.index)
         for offset, left_index in enumerate(invoice_indexes):
             for right_index in invoice_indexes[offset + 1 :]:
                 add_match(left_index, right_index, reason)
 
     checked = checked.assign(_payee_key=_payee_match_keys(checked))
-    group_columns = ["account_id", "_payee_key", "amount", "currency"]
-    required_text_columns = ["account_id", "_payee_key", "currency", "transaction_id"]
+    payment_keys = ["_payee_key", "amount", "currency"]
     usable = checked[
-        checked[group_columns].notna().all(axis=1)
-        & checked[required_text_columns].ne("").all(axis=1)
-        & checked["transaction_date"].notna()
+        checked[payment_keys + ["transaction_id"]].notna().all(axis=1)
+        & checked[["_payee_key", "currency", "transaction_id"]].ne("").all(axis=1)
         & ~checked.index.isin(invoice_managed_indexes)
     ].copy()
 
-    for _, group in usable.groupby(group_columns, dropna=False):
-        if group["transaction_id"].nunique() < 2:
-            continue
+    # An invoice can be paid from different accounts. Only the time-window
+    # fallback needs a common account and two valid dates.
+    if "invoice_reference" in usable:
+        usable["_invoice_key"] = usable["invoice_reference"].map(invoice_match_key)
+        invoice_keys = [*payment_keys, "_invoice_key"]
+        repeats = usable[usable.duplicated(invoice_keys, keep=False)]
+        for _, group in repeats.groupby(invoice_keys, sort=False):
+            reason = _invoice_reference_description(group)
+            entries = list(group["transaction_id"].items())
+            for offset, (left, left_id) in enumerate(entries):
+                for right, right_id in entries[offset + 1:]:
+                    if left_id != right_id:
+                        add_match(left, right, reason)
 
-        if "invoice_reference" in group:
-            invoice_group_candidates = group.assign(
-                _invoice_reference=group["invoice_reference"].map(invoice_match_key)
-            )
-            invoice_group_candidates = invoice_group_candidates[
-                invoice_group_candidates["_invoice_reference"].notna()
-                & invoice_group_candidates["_invoice_reference"].ne("")
-            ]
-            for _, invoice_group in invoice_group_candidates.groupby("_invoice_reference", dropna=False):
-                if invoice_group["transaction_id"].nunique() >= 2 and len(invoice_group) > 1:
-                    invoice_indexes = list(invoice_group.index)
-                    invoice_reference = _invoice_reference_description(invoice_group)
-                    for offset, left_index in enumerate(invoice_indexes):
-                        for right_index in invoice_indexes[offset + 1 :]:
-                            add_match(
-                                left_index,
-                                right_index,
-                                f"{invoice_reference}",
-                            )
-
+    window_keys = ["account_id", *payment_keys]
+    dated = usable[
+        usable["account_id"].notna() & usable["account_id"].ne("")
+        & usable["transaction_date"].notna()
+        & usable.duplicated(window_keys, keep=False)
+    ]
+    for _, group in dated.groupby(window_keys, sort=False):
         ordered = group.sort_values("transaction_date")
         ordered_indexes = list(ordered.index)
         ordered_dates = ordered["transaction_date"].tolist()
@@ -285,9 +324,7 @@ def check_possible_duplicate_payments(
                 )
 
     if not matches:
-        return []
-
-    issues = []
+        return issues
     for index in checked.index:
         if index not in matches:
             continue
@@ -318,19 +355,45 @@ def check_possible_duplicate_payments(
     return issues
 
 
+def _invoice_findings(
+    checked: pd.DataFrame, group: pd.DataFrame, issue_type: str, message: str,
+):
+    affected = group
+    if issue_type == "negative_invoice_amount":
+        affected = group[group["amount"].lt(0)]
+    elif issue_type == "incomplete_invoice_total":
+        affected = group[group["amount"].gt(0) & ~group["invoice_amount"].gt(0).fillna(False)]
+    for index, row in affected.iterrows():
+        peers = group.loc[group.index != index, "transaction_id"].dropna()
+        yield make_issue(
+            row_number=source_row_number_at_position(checked, int(checked.index.get_loc(index))),
+            row=row.to_dict(),
+            field="invoice_amount" if issue_type in {"invoice_total_conflict", "incomplete_invoice_total"} else "amount",
+            issue_type=issue_type,
+            severity="warning",
+            message=message,
+            related_record_id=", ".join(sorted(filter(None, peers))) or None,
+        )
+
+
 def check_possible_split_payments(
     checked: pd.DataFrame,
     config: ValidationConfig,
+    invoice_groups: list[InvoiceGroup] | None = None,
 ) -> list[ValidationIssue]:
     tolerance = float(config.invoice_amount_tolerance)
     if tolerance < 0:
         return []
 
     issues = []
-    for group, invoice_total, combined_amount in _reconcilable_invoice_groups(
-        checked,
-        tolerance=tolerance,
-    ):
+    if invoice_groups is None:
+        invoice_groups = reconcilable_invoice_groups(checked, tolerance)
+    for invoice in invoice_groups:
+        group = invoice.rows
+        invoice_total = invoice.total
+        combined_amount = invoice.paid
+        if len(group) < 2 or invoice_total is None or combined_amount is None:
+            continue
         transaction_ids = sorted(
             {
                 transaction_id
@@ -342,10 +405,10 @@ def check_possible_split_payments(
             continue
 
         payment_amounts = pd.to_numeric(group["amount"], errors="coerce")
-        if payment_amounts.ge(invoice_total - tolerance).any():
+        if max(payment_amounts.map(lambda v: Decimal(str(v)))) >= invoice_total - Decimal(str(tolerance)):
             continue
 
-        if abs(combined_amount - invoice_total) > tolerance:
+        if abs(combined_amount - invoice_total) > Decimal(str(tolerance)):
             continue
 
         currency = str(group["currency"].iloc[0]).strip()
@@ -380,17 +443,16 @@ def check_possible_split_payments(
     return issues
 
 
-def _reconcilable_invoice_groups(
+def reconcilable_invoice_groups(
     checked: pd.DataFrame,
     tolerance: float,
-) -> list[tuple[pd.DataFrame, float, float]]:
+) -> list[InvoiceGroup]:
     required_columns = {
         "transaction_id",
         "amount",
         "currency",
         "counterparty",
         "invoice_reference",
-        "invoice_amount",
     }
     if tolerance < 0 or not required_columns.issubset(checked.columns):
         return []
@@ -409,11 +471,10 @@ def _reconcilable_invoice_groups(
         )
     working["_counterparty_key"] = _payee_match_keys(checked)
     working["_invoice_key"] = working["invoice_reference"].map(invoice_match_key)
+    working["_missing_id"] = _missing_mask(working["transaction_id"])
 
     usable = working[
-        working["transaction_id"].notna()
-        & working["transaction_id"].astype("string").str.strip().ne("")
-        & working["_counterparty_key"].notna()
+        working["_counterparty_key"].notna()
         & working["_counterparty_key"].ne("")
         & working["_currency_key"].notna()
         & working["_currency_key"].ne("")
@@ -421,27 +482,50 @@ def _reconcilable_invoice_groups(
         & working["_invoice_key"].ne("")
     ]
 
+    if "invoice_amount" not in usable:
+        if not usable["amount"].lt(0).any():
+            return []
+        usable = usable.assign(invoice_amount=float("nan"))
+
     groups = []
     group_columns = ["_counterparty_key", "_currency_key", "_invoice_key"]
     for _, group in usable.groupby(group_columns, dropna=False, sort=False):
-        if group["transaction_id"].map(_clean_optional).dropna().nunique() < 2:
+        amounts = group["amount"]
+        negative = amounts.lt(0).any()
+        supplied = group["invoice_amount"]
+        valid = supplied.gt(0).fillna(False)
+        totals = [Decimal(str(value)) for value in supplied[valid]]
+        # Known totals can disagree even when another row cannot be assessed.
+        if totals and max(totals) - min(totals) > Decimal(str(tolerance)):
+            groups.append(InvoiceGroup(group, None, None, True))
             continue
 
-        payment_amounts = pd.to_numeric(group["amount"], errors="coerce")
-        invoice_amounts = pd.to_numeric(group["invoice_amount"], errors="coerce")
-        if (
-            payment_amounts.isna().any()
-            or invoice_amounts.isna().any()
-            or payment_amounts.le(0).any()
-            or invoice_amounts.le(0).any()
-        ):
+        payment_totals = valid[amounts.gt(0)]
+        complete = payment_totals.all()
+        total = max(totals) if totals and complete else None
+        if negative:
+            # Preserve all evidence without deciding what the negative entry means.
+            groups.append(InvoiceGroup(group, total, None, False))
+            continue
+        if not complete and payment_totals.any():
+            # Never calculate settlement from just the rows that repeat a total.
+            groups.append(InvoiceGroup(group, None, None, False, incomplete_totals=True))
+            continue
+        if total is None or amounts.isna().any():
             continue
 
-        invoice_total = float(invoice_amounts.iloc[0])
-        if invoice_amounts.sub(invoice_total).abs().gt(tolerance).any():
+        # Zero entries keep their own warning and contribute no payment.
+        if amounts.eq(0).any():
+            group = group[amounts.gt(0)]
+            if group.empty:
+                continue
+            total = max(Decimal(str(value)) for value in group["invoice_amount"])
+        if group["_missing_id"].any():
             continue
-
-        groups.append((group, invoice_total, float(payment_amounts.sum())))
+        if len(group) > 1 and group["transaction_id"].nunique() < 2:
+            continue
+        paid = sum(Decimal(str(value)) for value in group["amount"])
+        groups.append(InvoiceGroup(group, total, paid, False))
 
     return groups
 
@@ -477,7 +561,16 @@ def invoice_match_key(value: object) -> str | None:
     if not parts:
         return None
 
-    return "".join(part if part.isalpha() else str(int(part)) for part in parts)
+    # Keep boundaries between numeric sections (12-34 and 1-234 are distinct).
+    key = []
+    previous_number = False
+    for part in parts:
+        number = part.isdecimal()
+        if previous_number and number:
+            key.append("-")
+        key.append((part.lstrip("0") or "0") if number else part)
+        previous_number = number
+    return "".join(key)
 
 
 def _invoice_reference_description(group: pd.DataFrame) -> str:

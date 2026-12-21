@@ -21,6 +21,7 @@ from transaction_audit.rules import (
     check_possible_duplicate_payments,
     check_possible_split_payments,
     check_required_columns,
+    reconcilable_invoice_groups,
     sort_issues,
 )
 from transaction_audit.schema import apply_schema
@@ -48,8 +49,11 @@ def validate_transactions(
     issues.extend(check_currencies(prepared.original, prepared.checked, config))
     issues.extend(check_missing_invoice_references(prepared.original, prepared.checked))
     issues.extend(check_duplicate_transaction_ids(prepared.checked))
-    issues.extend(check_possible_duplicate_payments(prepared.checked, config))
-    issues.extend(check_possible_split_payments(prepared.checked, config))
+    invoice_groups = reconcilable_invoice_groups(
+        prepared.checked, config.invoice_amount_tolerance
+    )
+    issues.extend(check_possible_duplicate_payments(prepared.checked, config, invoice_groups))
+    issues.extend(check_possible_split_payments(prepared.checked, config, invoice_groups))
     issues.extend(check_running_balance_integrity(prepared.checked, config))
     issues.extend(check_vendor_concentration(prepared.checked, config))
 
