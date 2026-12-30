@@ -18,6 +18,7 @@ from transaction_audit.bundle_workflow import maybe_clean_transactions
 from transaction_audit.config import DEMO_THRESHOLD, ReviewThreshold, ValidationConfig
 from transaction_audit.cases import build_review_cases
 from transaction_audit.ingestion import load_transactions
+from transaction_audit.parsing import prepare_transactions
 from transaction_audit.risk import score_transactions
 from transaction_audit.validation import validate_transactions
 from transaction_audit.workflow import (
@@ -56,12 +57,39 @@ def inspect_data(dataframe: pd.DataFrame, filename: str) -> dict:
     }
 
 
-def analyse_data(dataframe: pd.DataFrame, filename: str, mapping: dict[str, str | None], *, demo: bool = False, config: ValidationConfig | None = None) -> dict:
+def _model_output(signals: dict) -> dict:
+    return {
+        "score": signals["ml_anomaly_score"],
+        "band": signals["ml_anomaly_band"],
+        "flagged": signals["ml_model_flag"],
+        "decision": signals["ml_model_decision"],
+        "context": signals["ml_anomaly_drivers"],
+        "status": signals["ml_model_status"],
+    }
+
+
+def analyse_data(dataframe: pd.DataFrame, filename: str, mapping: dict[str, str | None], *, demo: bool = False, ml_only: bool = False, config: ValidationConfig | None = None) -> dict:
     config = config or ValidationConfig()
     cleaned, cleaning = maybe_clean_transactions(dataframe)
     schema = apply_mapping_plan(cleaned, mapping)
     if not schema.has_required_schema:
         raise ValueError("Choose columns for: " + ", ".join(schema.missing_required))
+
+    if ml_only:
+        # Use the same typed table as validation, without entering the audit pipeline.
+        checked = prepare_transactions(schema.transactions, config).checked
+        payments = []
+        for signals in _records(score_transaction_anomalies(checked)):
+            payments.append({
+                "id": f"row-{signals['row_number']}",
+                "row_number": signals["row_number"],
+                "transaction": {column: signals[column] for column in checked.columns},
+                "model": _model_output(signals),
+            })
+        return {
+            "ml_only": True, "filename": filename, "demo": demo,
+            "row_count": len(checked), "transactions": payments,
+        }
 
     result = validate_transactions(schema.transactions, config)
     issues = result.issues_dataframe()
@@ -86,14 +114,7 @@ def analyse_data(dataframe: pd.DataFrame, filename: str, mapping: dict[str, str 
             "audit_band": transaction["review_priority_band"],
             "audit_drivers": transaction["review_priority_drivers"],
             "findings": row_findings,
-            "model": {
-                "score": signals["ml_anomaly_score"],
-                "band": signals["ml_anomaly_band"],
-                "flagged": signals["ml_model_flag"],
-                "decision": signals["ml_model_decision"],
-                "context": signals["ml_anomaly_drivers"],
-                "status": signals["ml_model_status"],
-            },
+            "model": _model_output(signals),
         }
         transactions.append(record)
         if row_findings or signals["ml_model_flag"]:
@@ -145,7 +166,7 @@ def health() -> dict:
 
 
 @app.get("/api/demo")
-def demo() -> dict:
+def demo(ml_only: bool = False) -> dict:
     # Labels are evaluation answers, never inputs to detection or fields in the UI.
     source = load_transactions(DEMO_PATH).drop(columns=["is_anomaly", "anomaly_type"], errors="ignore")
     plan = build_mapping_plan(source)
@@ -153,7 +174,7 @@ def demo() -> dict:
         **{field: source for field, source in plan.canonical_to_source.items() if source != "description"},
         "counterparty": "description",
     }
-    return analyse_data(source, DEMO_PATH.name, mapping, demo=True, config=ValidationConfig(review_threshold=DEMO_THRESHOLD))
+    return analyse_data(source, DEMO_PATH.name, mapping, demo=True, ml_only=ml_only, config=ValidationConfig(review_threshold=DEMO_THRESHOLD))
 
 
 @app.post("/api/inspect")
@@ -163,7 +184,7 @@ async def inspect(file: UploadFile = File(...)) -> dict:
 
 
 @app.post("/api/analyse")
-async def analyse(file: UploadFile = File(...), mapping: str = Form(...), threshold: str = Form("null"), thresholds: str | None = Form(None)) -> dict:
+async def analyse(file: UploadFile = File(...), mapping: str = Form(...), threshold: str = Form("null"), thresholds: str | None = Form(None), ml_only: bool = Form(False)) -> dict:
     dataframe = await _load_upload(file)
     try:
         selected = json.loads(mapping)
@@ -174,11 +195,13 @@ async def analyse(file: UploadFile = File(...), mapping: str = Form(...), thresh
             raise ValueError("Choose valid source columns for each field.")
         if thresholds is not None:
             raise ValueError("Use the threshold field with one currency and amount.")
+        if ml_only and threshold != "null":
+            raise ValueError("Amount review thresholds apply only to case review.")
         setting = json.loads(threshold)
         if setting is not None and (not isinstance(setting, dict) or set(setting) != {"amount", "currency"}):
             raise ValueError("Supply one threshold with a currency and an amount.")
         config = ValidationConfig(review_threshold=ReviewThreshold(**setting) if setting is not None else None)
-        return await run_in_threadpool(analyse_data, dataframe, file.filename or "transactions.csv", selected, config=config)
+        return await run_in_threadpool(analyse_data, dataframe, file.filename or "transactions.csv", selected, ml_only=ml_only, config=config)
     except (ValueError, TypeError) as error:
         raise HTTPException(422, str(error)) from error
 

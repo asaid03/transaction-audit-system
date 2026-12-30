@@ -23,6 +23,7 @@ import { date, exportCsv, statusLabels } from "./format";
 import { hasVisibleModelSignal, selectReviewCases } from "./reviewQueue";
 import type {
   AuditRun,
+  ModelRun,
   Decision,
   ReviewCase,
   ReviewStatus,
@@ -36,6 +37,8 @@ const isClosed = (value: ReviewStatus) =>
 
 export default function App() {
   const [run, setRun] = useState<AuditRun | null>(null);
+  const [modelRun, setModelRun] = useState<ModelRun | null>(null);
+  const [upload, setUpload] = useState<FormData | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(true);
   const [uploadId, setUploadId] = useState(0);
@@ -43,10 +46,13 @@ export default function App() {
     () => new URLSearchParams(window.location.search).get("view") === "ml",
   );
   function changeView(ml: boolean) {
+    if (ml === mlOnly) return;
     const url = new URL(window.location.href);
     if (ml) url.searchParams.set("view", "ml");
     else url.searchParams.delete("view");
     window.history.replaceState(null, "", url);
+    setError("");
+    setBusy(!(ml ? modelRun : run));
     setMlOnly(ml);
   }
   const [scope, setScope] = useState<Scope>("all");
@@ -78,22 +84,37 @@ export default function App() {
     localStorage.setItem("audit-theme", theme);
   }, [theme]);
   useEffect(() => {
+    if (mlOnly ? modelRun : run) return;
     const controller = new AbortController();
-    fetch("/api/demo", { signal: controller.signal })
+    // Request the other engine mode once per upload, retaining review work in memory.
+    const body = upload ? new FormData() : undefined;
+    if (body && upload) {
+      body.append("file", upload.get("file")!);
+      body.append("mapping", upload.get("mapping")!);
+      if (mlOnly) body.append("ml_only", "true");
+    }
+    const path = upload ? "/api/analyse" : mlOnly ? "/api/demo?ml_only=true" : "/api/demo";
+    fetch(path, { method: body ? "POST" : "GET", body, signal: controller.signal })
       .then(async (response) => {
         if (!response.ok)
           throw new Error("The review engine is unavailable. Please retry.");
         return response.json();
       })
-      .then(setRun)
-      .catch((error) => {
-        if (error.name !== "AbortError") setError(error.message);
+      .then((value: AuditRun | ModelRun) => {
+        if (controller.signal.aborted) return;
+        if (Boolean(value.ml_only) !== mlOnly) throw new Error("Unexpected review mode. Refresh and try again.");
+        if (value.ml_only) setModelRun(value);
+        else setRun(value);
+        setBusy(false);
       })
-      .finally(() => {
-        if (!controller.signal.aborted) setBusy(false);
+      .catch((error) => {
+        if (!controller.signal.aborted) {
+          setError(error.message);
+          setBusy(false);
+        }
       });
     return () => controller.abort();
-  }, []);
+  }, [mlOnly, run, modelRun, upload]);
   const hasWork =
     Object.keys(decisions).length > 0 || Object.values(drafts).some(Boolean);
   useEffect(() => {
@@ -225,7 +246,7 @@ export default function App() {
     setDecisions((previous) => ({ ...previous, [undo.id]: undo.before }));
     setUndo(null);
   }
-  function loadRun(value: AuditRun) {
+  function loadRun(value: AuditRun | ModelRun, source: FormData) {
     if (
       hasWork &&
       !window.confirm(
@@ -233,7 +254,10 @@ export default function App() {
       )
     )
       return;
-    setRun(value);
+    setRun(value.ml_only ? null : value);
+    setModelRun(value.ml_only ? value : null);
+    setUpload(source);
+    setError("");
     setUploadId((id) => id + 1);
     setDecisions({});
     setDrafts({});
@@ -276,7 +300,7 @@ export default function App() {
           >
             <Settings2 size={17} />
           </button>}
-          <button className="button small" onClick={() => setUploadOpen(true)}>
+          <button className="button small" disabled={busy} onClick={() => setUploadOpen(true)}>
             <Plus size={15} />
             New review
           </button>
@@ -329,7 +353,7 @@ export default function App() {
             </button>
           </div>
         ) : (
-          run && (mlOnly ? <ModelView run={run} key={uploadId} /> :
+          mlOnly ? (modelRun && <ModelView run={modelRun} key={uploadId} />) : run && (
             <>
               <div className="review-source">
                 <FileSpreadsheet size={16} />
@@ -550,6 +574,7 @@ export default function App() {
       <FileDialog
         open={uploadOpen}
         onOpenChange={setUploadOpen}
+        mlOnly={mlOnly}
         onRun={loadRun}
       />
       <Dialog.Root open={settingsOpen} onOpenChange={setSettingsOpen}>

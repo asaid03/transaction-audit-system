@@ -1,18 +1,18 @@
 import { useMemo, useState } from "react";
 import { ArrowDownToLine, FileSpreadsheet, Search } from "lucide-react";
 import { date, downloadCsv, money, text } from "./format";
-import type { AuditRun, PaymentRecord } from "./types";
+import type { ModelRun, ModelPayment } from "./types";
 import "./model-view.css";
 
 const pageSize = 50;
-const result = ({ model }: PaymentRecord) =>
+const result = ({ model }: ModelPayment) =>
   model.decision == null
     ? "Unavailable"
     : model.flagged
       ? "Flagged"
       : "Unflagged";
 
-function exportModel(rows: PaymentRecord[]) {
+function exportModel(rows: ModelPayment[]) {
   downloadCsv("ml-payments.csv", [
     [
       "source_row",
@@ -47,9 +47,10 @@ function exportModel(rows: PaymentRecord[]) {
   ]);
 }
 
-export default function ModelView({ run }: { run: AuditRun }) {
+export default function ModelView({ run }: { run: ModelRun }) {
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("All");
+  const [sort, setSort] = useState("score");
   const [page, setPage] = useState(0);
   const payments = run.transactions;
   const rows = useMemo(() => {
@@ -72,13 +73,17 @@ export default function ModelView({ run }: { run: AuditRun }) {
           )
         );
       })
-      .sort(
-        (a, b) =>
-          (b.model.decision == null ? -1 : b.model.score) -
-            (a.model.decision == null ? -1 : a.model.score) ||
-          a.row_number - b.row_number,
-      );
-  }, [payments, search, filter]);
+      .sort((a, b) => {
+        const x = a.model.decision;
+        const y = b.model.decision;
+        const tie = a.row_number - b.row_number;
+        if (x == null || y == null) return Number(x == null) - Number(y == null) || tie;
+        if (sort === "closest") return Math.abs(x) - Math.abs(y) || tie;
+        if (sort === "ascending") return x - y || tie;
+        if (sort === "descending") return y - x || tie;
+        return b.model.score - a.model.score || tie;
+      });
+  }, [payments, search, filter, sort]);
   const start = page * pageSize;
   const visible = rows.slice(start, start + pageSize);
   return (
@@ -104,8 +109,22 @@ export default function ModelView({ run }: { run: AuditRun }) {
         <strong>{run.filename}</strong>
         <span>{run.demo ? "Synthetic sample" : "Uploaded file"}</span>
         <span>Isolation Forest</span>
+        <strong className="ml-off">Audit engine off</strong>
         <span>Flag threshold 50 / 100</span>
       </div>
+      <details className="ml-help">
+        <summary>How to read decision values</summary>
+        <p>
+          Zero is the cutoff. Negative values are flagged. Zero and positive values
+          are unflagged. More negative values indicate more unusual payments in this upload.
+          For example, −0.002 is just flagged and +0.002 is just unflagged.
+        </p>
+        <p>
+          Choose “Closest to zero” for borderline results on both sides.
+          The 0–100 ML score ranks payments within this upload. Neither value
+          measures fraud probability or financial loss.
+        </p>
+      </details>
       <div className="case-controls">
         <label className="case-search">
           <Search size={16} />
@@ -145,6 +164,17 @@ export default function ModelView({ run }: { run: AuditRun }) {
         </div>
       </div>
       <div className="ml-paging">
+        <label>Sort by
+          <select aria-label="Sort ML payments" value={sort} onChange={(event) => {
+            setSort(event.target.value);
+            setPage(0);
+          }}>
+            <option value="score">Highest ML score</option>
+            <option value="closest">Closest to zero</option>
+            <option value="ascending">Decision: lowest first</option>
+            <option value="descending">Decision: highest first</option>
+          </select>
+        </label>
         <span role="status">
           {rows.length
             ? `${start + 1}–${start + visible.length} of ${rows.length} payments`
@@ -171,7 +201,7 @@ export default function ModelView({ run }: { run: AuditRun }) {
       </div>
       <div
         className="ml-grid"
-        key={JSON.stringify([search, filter, page])}
+        key={JSON.stringify([search, filter, sort, page])}
         tabIndex={0}
         role="region"
         aria-label="Payment results"

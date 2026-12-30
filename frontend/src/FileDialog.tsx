@@ -9,7 +9,7 @@ import {
   X,
 } from "lucide-react";
 import { humanField } from "./format";
-import type { AuditRun, FileInspection } from "./types";
+import type { AuditRun, FileInspection, ModelRun } from "./types";
 
 async function request<T>(path: string, body: FormData): Promise<T> {
   const response = await fetch(path, { method: "POST", body });
@@ -28,10 +28,12 @@ export default function FileDialog({
   open,
   onOpenChange,
   onRun,
+  mlOnly,
 }: {
   open: boolean;
   onOpenChange: (value: boolean) => void;
-  onRun: (run: AuditRun) => void;
+  mlOnly: boolean;
+  onRun: (run: AuditRun | ModelRun, upload: FormData) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
@@ -94,14 +96,15 @@ export default function FileDialog({
   }
   async function analyse() {
     if (!file) return;
-    setBusy("Running audit checks and model");
+    setBusy(mlOnly ? "Running ML only" : "Running audit checks and model");
     setError("");
     try {
       const data = new FormData();
       data.append("file", file);
       data.append("mapping", JSON.stringify(mapping));
       const entered = thresholdText.trim();
-      if (entered) {
+      if (mlOnly) data.append("ml_only", "true");
+      else if (entered) {
         const amount = Number(entered);
         if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(entered) || !Number.isFinite(amount) || amount <= 0) {
           throw new Error("Enter an amount greater than zero without thousands separators.");
@@ -112,7 +115,7 @@ export default function FileDialog({
         }
         data.append("threshold", JSON.stringify({ currency, amount }));
       }
-      onRun(await request<AuditRun>("/api/analyse", data));
+      onRun(await request<AuditRun | ModelRun>("/api/analyse", data), data);
       onOpenChange(false);
     } catch (error) {
       setError(
@@ -138,7 +141,7 @@ export default function FileDialog({
         >
           <div className="dialog-heading">
             <div>
-              <Dialog.Title>Start a transaction review</Dialog.Title>
+              <Dialog.Title>{mlOnly ? "Start an ML-only review" : "Start a transaction review"}</Dialog.Title>
               <Dialog.Description id="file-description">
                 Choose a CSV or Excel transaction file, then confirm its
                 columns.
@@ -239,7 +242,7 @@ export default function FileDialog({
                   </label>
                 ))}
               </div>
-              <fieldset className="threshold-controls">
+              {!mlOnly && <fieldset className="threshold-controls">
                 <legend>Amount review threshold (optional)</legend>
                 <div className="mapping-grid">
                   <label>Threshold amount
@@ -254,7 +257,7 @@ export default function FileDialog({
                   setThresholdText(String(inspection.threshold_preset.amount));
                   setThresholdCurrency(inspection.threshold_preset.currency);
                 }}>Use demo preset ({inspection.threshold_preset.currency} {inspection.threshold_preset.amount.toLocaleString("en-GB")})</button>
-              </fieldset>
+              </fieldset>}
               <details>
                 <summary>Invoice and optional columns</summary>
                 <div className="mapping-grid">

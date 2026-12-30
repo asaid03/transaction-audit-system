@@ -1,6 +1,7 @@
 import io
 import json
 import unittest
+from unittest.mock import patch
 from importlib.util import find_spec
 
 import pandas as pd
@@ -28,6 +29,36 @@ class ReviewApiTests(unittest.TestCase):
             "invoice_amount": ["2500", "2500"],
         })
         self.mapping = {column: column for column in self.dataframe.columns}
+
+    def test_ml_only_bypasses_every_audit_stage_for_demo_and_upload(self):
+        full = self.client.get("/api/demo").json()
+        file = {"file": ("sample.csv", self.dataframe.to_csv(index=False), "text/csv")}
+        data = {"mapping": json.dumps(self.mapping)}
+        combined = self.client.post("/api/analyse", files=file, data=data).json()
+
+        with (
+            patch("transaction_audit.api.validate_transactions", side_effect=AssertionError),
+            patch("transaction_audit.api.review_findings_dataframe", side_effect=AssertionError),
+            patch("transaction_audit.api.score_transactions", side_effect=AssertionError),
+            patch("transaction_audit.api.build_review_cases", side_effect=AssertionError),
+        ):
+            sample = self.client.get("/api/demo?ml_only=true").json()
+            upload = self.client.post("/api/analyse", files=file, data={**data, "ml_only": "true"}).json()
+        for before, after in [(full, sample), (combined, upload)]:
+            self.assertTrue(after["ml_only"])
+            self.assertNotIn("review_cases", after)
+            self.assertNotIn("finding_count", after)
+            self.assertEqual(after["transactions"], [
+                {k: row[k] for k in ("id", "row_number", "transaction", "model")}
+                for row in before["transactions"]
+            ])
+
+    def test_ml_only_requires_mapping_and_rejects_audit_thresholds(self):
+        file = {"file": ("sample.csv", self.dataframe.to_csv(index=False), "text/csv")}
+        data = {"mapping": json.dumps(self.mapping), "ml_only": "true"}
+        for extra in ({"threshold": '{"currency":"GBP","amount":100}'}, {"mapping": "[]"}):
+            response = self.client.post("/api/analyse", files=file, data={**data, **extra})
+            self.assertEqual(response.status_code, 422)
 
     def test_adapter_preserves_findings_and_keeps_model_separate(self):
         payload = analyse_data(self.dataframe, "payments.csv", self.mapping)

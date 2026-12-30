@@ -119,3 +119,33 @@
     align-items: stretch;
   }
 }
+
+.ml-view .ml-off {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: 5px;
+  padding: 4px 8px;
+}
+.ml-help {
+  font-size: 13px;
+  margin-bottom: 12px;
+  line-height: 1.5;
+  max-width: 84ch;
+}
+.ml-help summary {
+  color: var(--accent);
+  cursor: pointer;
+  font-weight: 600;
+}
+.ml-paging { flex-wrap: wrap; }
+.ml-paging select {
+  margin-left: 8px;
+  padding: 7px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+@media (max-width: 640px) {
+  .ml-paging label { width: 100%; }
+}

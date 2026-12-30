@@ -16,14 +16,10 @@ export interface Finding {
   row_number: number;
   review_priority_band: string;
 }
-export interface PaymentRecord {
+export interface ModelPayment {
   id: string;
   row_number: number;
   transaction: Record<string, Value>;
-  audit_score: number;
-  audit_band: Band;
-  audit_drivers: string;
-  findings: Finding[];
   model: {
     score: number;
     band: Band;
@@ -32,6 +28,19 @@ export interface PaymentRecord {
     context: string;
     status?: string;
   };
+}
+export interface PaymentRecord extends ModelPayment {
+  audit_score: number;
+  audit_band: Band;
+  audit_drivers: string;
+  findings: Finding[];
+}
+export interface ModelRun {
+  ml_only: true;
+  filename: string;
+  demo: boolean;
+  row_count: number;
+  transactions: ModelPayment[];
 }
 export interface ReviewCase extends PaymentRecord {
   primary_finding: Finding | null;
@@ -52,6 +61,7 @@ export interface ReviewCase extends PaymentRecord {
   };
 }
 export interface AuditRun {
+  ml_only?: false;
   filename: string;
   demo: boolean;
   row_count: number;

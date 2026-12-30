@@ -9,7 +9,7 @@ PAY-B,2025-06-08,AP,Supplier A,GBP,2480,inv 4582,2500,V1
 PAY-C,2025-06-09,AP,Supplier B,GBP,12000,INV-2,12000,V2
 PAY-D,2025-06-10,AP,Supplier C,USD,7000,,7000,V3`;
 
-async function uploadCaseFile(page: Page, contents = csv, rowCount = 4) {
+async function uploadCaseFile(page: Page, contents = csv, rowCount = 4, mlOnly = false) {
   await page.getByRole("button", { name: "New review", exact: true }).click();
   await page.getByLabel("Transaction file", { exact: true }).setInputFiles({
     name: "case-fixture.csv",
@@ -18,7 +18,9 @@ async function uploadCaseFile(page: Page, contents = csv, rowCount = 4) {
   });
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByText(`${rowCount} source rows`)).toBeVisible();
-  await dialog.getByRole("button", { name: "Use demo preset (GBP 10,000)" }).click();
+  const preset = dialog.getByRole("button", { name: "Use demo preset (GBP 10,000)" });
+  if (mlOnly) await expect(preset).toHaveCount(0);
+  else await preset.click();
   await dialog.getByRole("button", { name: "Start review" }).click();
   await expect(dialog).not.toBeVisible();
   await expect(
@@ -615,7 +617,7 @@ test("accessibility and desktop layouts, dark appearance and narrow fallback", a
 });
 
 test("ML-only link shows every payment and exports model results independently of cases", async ({ page }) => {
-  const demo = page.waitForResponse((r) => r.url().endsWith("/api/demo"));
+  const demo = page.waitForResponse((r) => r.url().endsWith("/api/demo?ml_only=true"));
   await page.goto("/?view=ml");
   const run = await (await demo).json();
   const view = page.getByRole("region", { name: "ML results" });
@@ -636,8 +638,10 @@ test("ML-only link shows every payment and exports model results independently o
   await view.getByRole("button", {name: "Flagged " + flagged.length, exact: true}).click();
   await expect(view.locator("tbody tr")).toHaveCount(flagged.length);
   await view.getByRole("button", {name: "All 200"}).click();
-  const omitted = run.transactions.find((t: {id: string}) =>
-    !run.cases.some((c: {id: string}) => c.id === t.id));
+  expect(run.ml_only).toBe(true);
+  expect(run.review_cases).toBeUndefined();
+  expect(run.transactions[0].findings).toBeUndefined();
+  const omitted = run.transactions.find((t: {model: {flagged: boolean}}) => !t.model.flagged);
   await view.getByLabel("Search ML payments").fill(omitted.transaction.transaction_id);
   await expect(view.locator("tbody tr")).toHaveCount(1);
   await expect(view.locator("tbody")).toContainText("Unflagged");
@@ -649,7 +653,10 @@ test("ML-only link shows every payment and exports model results independently o
 
 test("ML view stays active on upload and distinguishes unavailable results", async ({ page }) => {
   await page.getByRole("button", {name: "ML only"}).click();
-  await uploadCaseFile(page);
+  await expect(page.getByText("Audit engine off")).toBeVisible();
+  const response = page.waitForResponse(r => r.url().endsWith("/api/analyse"));
+  await uploadCaseFile(page, csv, 4, true);
+  expect((await (await response).json()).ml_only).toBe(true);
   await expect(page.getByRole("button", {name:"Unavailable 4"})).toBeVisible();
   await expect(page.getByRole("button", {name:"Unflagged 0"})).toBeVisible();
   await expect(page.locator("tbody tr")).toHaveCount(4);
@@ -657,4 +664,42 @@ test("ML view stays active on upload and distinguishes unavailable results", asy
   await page.getByRole("button", { name: "Case review", exact:true }).click();
   await expect(page.getByText("case-fixture.csv", {exact:true})).toBeVisible();
   await expect(page.getByRole("region", { name:"Review cases", exact:true })).toBeVisible();
+});
+
+test("ML sorting uses signed decisions or distance to zero and keeps missing values last", async ({ page }) => {
+  const values = [0.14, -0.1, null, 0, 0.002, -0.001];
+  await page.route("**/api/demo?ml_only=true", (route) => route.fulfill({ json: {
+    ml_only: true, demo: true, filename: "sort.csv", row_count: values.length,
+    transactions: values.map((decision, i) => ({
+      id: String(i), row_number: i + 2, transaction: { transaction_id: "P" + i },
+      model: { score: decision != null && decision < 0 ? 55 : 30, decision, flagged: decision != null && decision < 0 },
+    })),
+  }}));
+  await page.getByRole("button", {name: "ML only"}).click();
+  await page.getByText("How to read decision values").click();
+  await expect(page.getByText(/Zero is the cutoff/)).toBeVisible();
+  const sort = page.getByLabel("Sort ML payments");
+  const ids = page.locator(".ml-grid tbody td:first-child strong");
+  await sort.selectOption("closest");
+  await expect(ids).toHaveText(["P3", "P5", "P4", "P1", "P0", "P2"]);
+  await sort.selectOption("ascending");
+  await expect(ids).toHaveText(["P1", "P5", "P3", "P4", "P0", "P2"]);
+  await sort.selectOption("descending");
+  await expect(ids).toHaveText(["P0", "P4", "P3", "P5", "P1", "P2"]);
+});
+
+test("case upload switches to independent ML and restores the cached case review", async ({ page }) => {
+  await uploadCaseFile(page);
+  await page.getByLabel("Search cases").fill("PAY-B");
+  const response = page.waitForResponse(r => r.url().endsWith("/api/analyse"));
+  await page.getByRole("button", {name:"ML only"}).click();
+  const data = await (await response).json();
+  expect(data.ml_only).toBe(true);
+  expect(data.transactions).toHaveLength(4);
+  await expect(page.getByText("Audit engine off")).toBeVisible();
+  await page.route("**/api/analyse", route => route.abort());
+  await page.getByRole("button", {name:"Case review", exact:true}).click();
+  await expect(page.getByLabel("Search cases")).toHaveValue("PAY-B");
+  await page.getByRole("button", {name:"ML only"}).click();
+  await expect(page.getByText("Audit engine off")).toBeVisible();
 });

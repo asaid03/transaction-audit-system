@@ -4,10 +4,16 @@ The React case queue and investigation workspace use the Python audit engine thr
 the FastAPI service.
 
 Open **ML only** or use `/?view=ml` for per-payment Isolation Forest results.
-Both views share the same upload. Audit checks still run, and this tab reads the
-individual model outputs independently of case grouping, review status and case
-filters. It includes unflagged and unavailable rows. The ML CSV exports all
-matching pages with the decision value, score, flag, source row and explanation.
+Opening that link directly runs the model without any audit rules, priority
+scores or case grouping. Uploads use the selected mode. The browser retains
+the file and mapping in memory and requests the other mode on the first
+switch, then caches each result until a new upload or refresh. A case review
+started from an ML-only upload has no amount threshold.
+
+The ML view includes unflagged and unavailable payments. Negative decisions
+are flagged. Sort by distance to zero to see borderline payments from both
+sides, or by signed decision in either direction. Unavailable rows sort last.
+The ML CSV exports all matching pages in the selected order.
 
 ## Run locally
 
@@ -60,9 +66,9 @@ Reference-file upload and dedicated remaining screens await design feedback.
 | Endpoint | Input | Output |
 | --- | --- | --- |
 | `GET /api/health` | none | `{status}` |
-| `GET /api/demo` | none | `AuditRun` from the committed synthetic sample |
+| `GET /api/demo` | optional `ml_only=true` query | Synthetic sample as `AuditRun` or `ModelRun` |
 | `POST /api/inspect` | multipart `file` | source columns, sample, auto-mapping, missing required fields |
-| `POST /api/analyse` | multipart `file`, JSON `mapping` | `AuditRun` from existing engine |
+| `POST /api/analyse` | multipart `file`, JSON `mapping`, optional `ml_only=true` | `AuditRun` or `ModelRun` without audit fields |
 
 `mapping` maps canonical field names to source column names. `AuditRun` includes
 filename, source row count, applied mapping, cleaning steps, all transactions and
