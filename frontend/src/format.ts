@@ -98,12 +98,7 @@ export function exportCsv(
     "review_status",
     "review_note",
   ];
-  const escape = (value: unknown) => {
-    let output = value === null || value === undefined ? "" : String(value);
-    if (/^[\s]*[=+@-]/.test(output)) output = `'${output}`;
-    return `"${output.replaceAll('"', '""')}"`;
-  };
-  const contents = [
+  downloadCsv(summary ? "case-review.csv" : "transaction-review.csv", [
     ["record_type", ...Object.keys(settings), ...caseFields],
     ...(rows.length ? [] : [["run_settings", ...Object.values(settings), ...caseFields.map(() => "")]]),
     ...rows.flatMap((item) =>
@@ -153,7 +148,16 @@ export function exportCsv(
         ],
       ),
     ),
-  ]
+  ]);
+}
+
+export function downloadCsv(filename: string, rows: unknown[][]) {
+  const escape = (value: unknown) => {
+    let output = value === null || value === undefined ? "" : String(value);
+    if (typeof value === "string" && /^[\s]*[=+@-]/.test(output)) output = `'${output}`;
+    return `"${output.replaceAll('"', '""')}"`;
+  };
+  const contents = rows
     .map((row) => row.map(escape).join(","))
     .join("\r\n");
   const url = URL.createObjectURL(
@@ -161,7 +165,7 @@ export function exportCsv(
   );
   const link = document.createElement("a");
   link.href = url;
-  link.download = summary ? "case-review.csv" : "transaction-review.csv";
+  link.download = filename;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

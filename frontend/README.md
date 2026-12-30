@@ -3,6 +3,12 @@
 The React case queue and investigation workspace use the Python audit engine through
 the FastAPI service.
 
+Open **ML only** or use `/?view=ml` for per-payment Isolation Forest results.
+Both views share the same upload. Audit checks still run, and this tab reads the
+individual model outputs independently of case grouping, review status and case
+filters. It includes unflagged and unavailable rows. The ML CSV exports all
+matching pages with the decision value, score, flag, source row and explanation.
+
 ## Run locally
 
 From the repository root, install Python dependencies into the existing environment:

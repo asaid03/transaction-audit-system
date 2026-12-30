@@ -613,3 +613,48 @@ test("accessibility and desktop layouts, dark appearance and narrow fallback", a
     ),
   ).toBe(true);
 });
+
+test("ML-only link shows every payment and exports model results independently of cases", async ({ page }) => {
+  const demo = page.waitForResponse((r) => r.url().endsWith("/api/demo"));
+  await page.goto("/?view=ml");
+  const run = await (await demo).json();
+  const view = page.getByRole("region", { name: "ML results" });
+  await expect(view.getByRole("button", { name: "All 200" })).toBeVisible();
+  await page.screenshot({ path: "test-results/ml-results.png" });
+  const flagged = run.transactions.filter((p: {model: {flagged: boolean}}) => p.model.flagged);
+  await expect(page.getByLabel("Priority filter")).toHaveCount(0);
+  await view.getByRole("button", { name: "Next" }).click();
+  await expect(view.getByRole("status")).toContainText("51");
+  const event = page.waitForEvent("download");
+  await view.getByRole("button", { name: "Export ML CSV" }).click();
+  const contents = await readFile((await (await event).path())!, "utf8");
+  const lines = contents.split("\r\n");
+  expect(lines).toHaveLength(run.transactions.length + 1);
+  expect(lines[0]).toContain('"model_decision"');
+  expect(lines[0]).not.toMatch(/audit|finding|case_id/);
+  expect(contents).toContain('"' + flagged[0].model.decision + '"');
+  await view.getByRole("button", {name: "Flagged " + flagged.length, exact: true}).click();
+  await expect(view.locator("tbody tr")).toHaveCount(flagged.length);
+  await view.getByRole("button", {name: "All 200"}).click();
+  const omitted = run.transactions.find((t: {id: string}) =>
+    !run.cases.some((c: {id: string}) => c.id === t.id));
+  await view.getByLabel("Search ML payments").fill(omitted.transaction.transaction_id);
+  await expect(view.locator("tbody tr")).toHaveCount(1);
+  await expect(view.locator("tbody")).toContainText("Unflagged");
+  await page.setViewportSize({width: 390, height: 844});
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  const scan = await new AxeBuilder({page}).withTags(["wcag2a","wcag2aa","wcag21aa"]).analyze();
+  expect(scan.violations.map(v => v.id)).toEqual([]);
+});
+
+test("ML view stays active on upload and distinguishes unavailable results", async ({ page }) => {
+  await page.getByRole("button", {name: "ML only"}).click();
+  await uploadCaseFile(page);
+  await expect(page.getByRole("button", {name:"Unavailable 4"})).toBeVisible();
+  await expect(page.getByRole("button", {name:"Unflagged 0"})).toBeVisible();
+  await expect(page.locator("tbody tr")).toHaveCount(4);
+  await expect(page.locator("tbody")).not.toContainText("Possible invoice overpayment");
+  await page.getByRole("button", { name: "Case review", exact:true }).click();
+  await expect(page.getByText("case-fixture.csv", {exact:true})).toBeVisible();
+  await expect(page.getByRole("region", { name:"Review cases", exact:true })).toBeVisible();
+});

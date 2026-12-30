@@ -15,6 +15,7 @@ import {
   Undo2,
   X,
 } from "lucide-react";
+import ModelView from "./ModelView";
 import CasePanel from "./CasePanel";
 import FileDialog from "./FileDialog";
 import { Queue } from "./Queue";
@@ -37,6 +38,17 @@ export default function App() {
   const [run, setRun] = useState<AuditRun | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(true);
+  const [uploadId, setUploadId] = useState(0);
+  const [mlOnly, setMlOnly] = useState(
+    () => new URLSearchParams(window.location.search).get("view") === "ml",
+  );
+  function changeView(ml: boolean) {
+    const url = new URL(window.location.href);
+    if (ml) url.searchParams.set("view", "ml");
+    else url.searchParams.delete("view");
+    window.history.replaceState(null, "", url);
+    setMlOnly(ml);
+  }
   const [scope, setScope] = useState<Scope>("all");
   const [search, setSearch] = useState("");
   const [band, setBand] = useState("all");
@@ -222,6 +234,7 @@ export default function App() {
     )
       return;
     setRun(value);
+    setUploadId((id) => id + 1);
     setDecisions({});
     setDrafts({});
     setSelected(null);
@@ -236,7 +249,10 @@ export default function App() {
         <div className="review-brand">
           <img src="/audit-mark.svg" alt="" />
           <strong>Transaction Audit</strong>
-          <span>Payment review</span>
+        </div>
+        <div className="case-source-filter view-switch" role="group" aria-label="Review view">
+          <button aria-pressed={!mlOnly} onClick={() => changeView(false)}>Case review</button>
+          <button aria-pressed={mlOnly} onClick={() => changeView(true)}>ML only</button>
         </div>
         <div className="review-top-actions">
           <span className="session-label">Session only</span>
@@ -252,14 +268,14 @@ export default function App() {
           >
             {theme === "light" ? <Moon size={16} /> : <Sun size={16} />}
           </button>
-          <button
+          {!mlOnly && <button
             className="icon-button"
             title="Review settings"
             aria-label="Review settings"
             onClick={() => setSettingsOpen(true)}
           >
             <Settings2 size={17} />
-          </button>
+          </button>}
           <button className="button small" onClick={() => setUploadOpen(true)}>
             <Plus size={15} />
             New review
@@ -267,7 +283,7 @@ export default function App() {
         </div>
       </header>
       <main className="review-main">
-        <div className="review-page-heading">
+        {!mlOnly && <div className="review-page-heading">
           <div>
             <h1>Cases to review</h1>
             <p>
@@ -298,7 +314,7 @@ export default function App() {
               <small>Current filters / saved session decisions</small>
             </div>
           </details>
-        </div>
+        </div>}
         {busy ? (
           <div className="case-empty" role="status">
             <LoaderCircle size={24} className="spin" />
@@ -313,7 +329,7 @@ export default function App() {
             </button>
           </div>
         ) : (
-          run && (
+          run && (mlOnly ? <ModelView run={run} key={uploadId} /> :
             <>
               <div className="review-source">
                 <FileSpreadsheet size={16} />
@@ -514,7 +530,7 @@ export default function App() {
           )
         )}
       </main>
-      {undo && (
+      {!mlOnly && undo && (
         <div className="case-feedback" role="status">
           <ShieldCheck size={15} />
           <span>{undo.message}</span>

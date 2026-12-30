@@ -1,0 +1,121 @@
+.review-topbar .view-switch {
+  margin-right: auto;
+}
+.ml-view .case-controls {
+  flex-wrap: wrap;
+}
+.ml-view .case-source-filter b {
+  margin-left: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.ml-view .case-search {
+  flex: 1 1 240px;
+}
+.ml-paging {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.ml-paging span {
+  margin-right: auto;
+}
+.ml-view p,
+.ml-paging,
+.ml-grid small {
+  font-size: 13px;
+  color: var(--secondary);
+}
+.ml-grid {
+  overflow: auto;
+  max-height: max(320px, calc(100dvh - 360px));
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.ml-grid table {
+  width: 100%;
+  border-spacing: 0;
+  font-size: 13px;
+  text-align: left;
+  line-height: 1.45;
+}
+.ml-grid th {
+  position: sticky;
+  top: 0;
+  background: var(--muted-surface);
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--secondary);
+}
+.ml-grid th,
+.ml-grid td {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+.ml-grid td {
+  overflow-wrap: anywhere;
+  min-width: 100px;
+}
+.ml-grid td:first-child {
+  min-width: 180px;
+}
+.ml-grid td:nth-child(2) {
+  min-width: 160px;
+}
+.ml-grid td:nth-child(3) {
+  min-width: 130px;
+}
+.ml-grid td:last-child {
+  width: 38%;
+  min-width: 230px;
+  color: var(--secondary);
+}
+.ml-grid tr:hover {
+  background: var(--hover);
+}
+.ml-grid small {
+  display: block;
+  margin-top: 3px;
+  font-size: 12px;
+}
+.ml-grid .ml-flag {
+  color: var(--accent);
+  font-weight: 600;
+}
+@media (max-width: 850px) {
+  .review-app .review-topbar {
+    flex-wrap: wrap;
+    height: auto;
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  .review-topbar .view-switch {
+    order: 3;
+    width: 100%;
+  }
+  .view-switch button {
+    flex: 1;
+  }
+  .review-topbar .session-label {
+    display: none;
+  }
+  .ml-view .case-source-filter {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .ml-view .review-page-heading {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .ml-view .case-search {
+    flex: 0 0 40px;
+  }
+}
+@media (min-width: 760px) and (max-width: 850px) {
+  .ml-view .case-controls {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
